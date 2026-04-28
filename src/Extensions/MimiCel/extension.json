@@ -1,0 +1,10 @@
+{
+"author": "Variable",
+"description": "Mimi Cel",
+"display_name": "Mimi Cel",
+"license": "MIT",
+"name": "MimiCel",
+"nodes": ["Main.tscn"],
+"supported_api_versions": [8],
+"version": "0.1"
+}

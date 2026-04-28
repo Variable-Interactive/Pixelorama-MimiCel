@@ -1,0 +1,6 @@
+[gd_scene format=3 uid="uid://dcbgs7gl0pbkn"]
+
+[ext_resource type="Script" uid="uid://cktof5nd5wmto" path="res://src/Extensions/MimiCel/Main.gd" id="1"]
+
+[node name="Main" type="Node" unique_id=1193769278]
+script = ExtResource("1")
