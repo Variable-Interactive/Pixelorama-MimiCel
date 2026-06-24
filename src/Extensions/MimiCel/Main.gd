@@ -8,6 +8,7 @@ var id_b: int = -1
 
 var marker_option: MarkerMenuOption
 var mimic_option: MimicMenuOption
+var marker_cels: MarkerCels
 
 @onready var extension_api: Node  ## A variable for easy reference to the Api
 
@@ -20,59 +21,92 @@ class MarkerMenuOption:
 		_manager = manager
 
 	func menu_item_clicked():
-		_manager.extension_api.signals.signal_cel_switched(
-			_manager.mimic_option.on_cel_switched, true
-		)
 		var project = _manager.extension_api.project.current_project
 		if project:
-			# Unmark prev Cel
-			var marker_cels: MarkerCels = MimiCelManager.get_marker_cels(_manager.extension_api)
-			# Mark current Cel
+			var marker_cels: MarkerCels = _manager.update_get_marker_data()
 			var current_cel = _manager.extension_api.project.get_current_cel()
-			var marked_cel := MimiCelManager.get_cel_marker(current_cel, marker_cels)
-			if not marked_cel:
-				marked_cel = current_cel
-			marker_cels.toggle_mark_cel(marked_cel)
-			project.set_meta(MimiCelManager.MIMICEL_DATA, var_to_str(marker_cels.serialize()))
-			marker_toggled.emit(marked_cel, marked_cel in marker_cels.marks)
-		_manager.extension_api.signals.signal_cel_switched(
-			_manager.mimic_option.on_cel_switched
-		)
+			var marked_cel := _manager.get_cel_marker(current_cel)
+			var undo_redo: UndoRedo = project.undo_redo
+			undo_redo.create_action("Create Mark")
+			undo_redo.add_do_method(_manager.manage_update_signals.bind(true))
+			undo_redo.add_undo_method(_manager.manage_update_signals.bind(true))
+			undo_redo.add_undo_method(marker_cels.toggle_mark_cel.bind(current_cel))
+			if marked_cel in marker_cels.marks:  # Cel is being Unmarked during redo
+				for mimic in marker_cels.mimics.get_or_add(marked_cel, []).duplicate():
+					undo_redo.add_undo_method(marker_cels.toggle_mimmic.bind(mimic, marked_cel))
+			if marker_cels.is_mimic_cel(current_cel):
+				# Reparent it
+				undo_redo.add_do_method(marker_cels.toggle_mimmic.bind(current_cel))
+				undo_redo.add_undo_method(
+					marker_cels.toggle_mimmic.bind(
+						current_cel, _manager.get_cel_marker(current_cel)
+					)
+				)
+			undo_redo.add_do_method(marker_cels.toggle_mark_cel.bind(current_cel))
+			undo_redo.add_do_method(_manager.save_marker_data)
+			undo_redo.add_undo_method(_manager.save_marker_data)
+			undo_redo.add_do_method(
+				marker_toggled.emit.bind(current_cel, current_cel in marker_cels.marks)
+			)
+			undo_redo.add_undo_method(
+				marker_toggled.emit.bind(current_cel, current_cel in marker_cels.marks)
+			)
+			undo_redo.add_do_method(_manager.manage_update_signals)
+			undo_redo.add_undo_method(_manager.manage_update_signals)
+			var global = _manager.extension_api.general.get_global()
+			undo_redo.add_do_method(global.undo_or_redo.bind(false))
+			undo_redo.add_undo_method(global.undo_or_redo.bind(true))
+			undo_redo.commit_action()
 
 
 class MimicMenuOption:
 	var _manager: MimiCelManager
-	var _last_selected_marked_cel: RefCounted
+	var last_selected_marked_cel: RefCounted
 
 	func _init(manager: MimiCelManager) -> void:
 		_manager = manager
 
 	func on_mark_toggled(mark_cel: RefCounted, is_enabled: bool):
 		if is_enabled:
-			_last_selected_marked_cel = mark_cel
+			last_selected_marked_cel = mark_cel
 		else:
-			if _last_selected_marked_cel == mark_cel:
-				_last_selected_marked_cel = null
+			if last_selected_marked_cel == mark_cel:
+				last_selected_marked_cel = null
 
 	func on_cel_switched() -> void:
-		var marker_cels := MimiCelManager.get_marker_cels(_manager.extension_api, true)
 		var project = _manager.extension_api.project.current_project
 		if project:
 			var current_cel: RefCounted = _manager.extension_api.project.get_current_cel()
-			var marker_cel := MimiCelManager.get_cel_marker(current_cel, marker_cels)
+			var marker_cel := _manager.get_cel_marker(current_cel)
 			if marker_cel:
-				_last_selected_marked_cel = marker_cel
+				last_selected_marked_cel = marker_cel
+			_manager.update_get_marker_data()
+			_manager.save_marker_data()
 
 	func menu_item_clicked() -> void:
-		_manager.extension_api.signals.signal_cel_switched(on_cel_switched, true)
 		var project = _manager.extension_api.project.current_project
 		if project:
-			var marker_cels := MimiCelManager.get_marker_cels(_manager.extension_api)
+			var undo_redo: UndoRedo = project.undo_redo
+			undo_redo.create_action("Assign Mimic")
+			undo_redo.add_do_method(_manager.manage_update_signals.bind(true))
+			undo_redo.add_undo_method(_manager.manage_update_signals.bind(true))
+			var marker_cels := _manager.update_get_marker_data()
 			if marker_cels:
 				var target_cel = _manager.extension_api.project.get_current_cel()
-				marker_cels.toggle_mimmic(target_cel, _last_selected_marked_cel)
-				project.set_meta(MimiCelManager.MIMICEL_DATA, var_to_str(marker_cels.serialize()))
-		_manager.extension_api.signals.signal_cel_switched(on_cel_switched)
+				undo_redo.add_do_method(
+					marker_cels.toggle_mimmic.bind(target_cel, last_selected_marked_cel)
+				)
+				undo_redo.add_undo_method(
+					marker_cels.toggle_mimmic.bind(target_cel, last_selected_marked_cel)
+				)
+				undo_redo.add_do_method(_manager.save_marker_data)
+				undo_redo.add_undo_method(_manager.save_marker_data)
+			undo_redo.add_do_method(_manager.manage_update_signals)
+			undo_redo.add_undo_method(_manager.manage_update_signals)
+			var global = _manager.extension_api.general.get_global()
+			undo_redo.add_do_method(global.undo_or_redo.bind(false))
+			undo_redo.add_undo_method(global.undo_or_redo.bind(true))
+			undo_redo.commit_action()
 
 
 class MarkerCels:
@@ -86,7 +120,6 @@ class MarkerCels:
 	var _tracked_cels := []  # Array to avoid duplication
 	var _api: Node
 
-
 	func attempt_resolve_uids(data: Dictionary[int, Dictionary]) -> void:
 		if data.keys().is_empty():
 			return
@@ -99,16 +132,16 @@ class MarkerCels:
 				for cel: RefCounted in frame.cels:
 					if cel.has_meta(LAST_SHA_UID_META):
 						new_uids[cel.get_meta(LAST_SHA_UID_META)] = cel.get_instance_id()
-						cel.set_meta(LAST_SHA_UID_META, str(cel.get_instance_id()).sha256_text())
+						cel.set_meta(LAST_SHA_UID_META, str(cel.get_instance_id()))
 		var new_data: Dictionary[int, Dictionary] = {}
 		for mark_uid: int in data.keys():
-			var mark_uid_hash := str(mark_uid).sha256_text()
+			var mark_uid_hash := str(mark_uid)
 			if new_uids.has(mark_uid_hash):
 				var color: Color = data.get(mark_uid).get("mark_color", calculate_color())
 				var cel_uids: PackedInt64Array = data.get(mark_uid).get_or_add("cel_uids", [])
 				var new_cel_uids: PackedInt64Array = []
 				for cel_uid: int in cel_uids:
-					var cel_uid_hash := str(cel_uid).sha256_text()
+					var cel_uid_hash := str(cel_uid)
 					if new_uids.has(cel_uid_hash):
 						new_cel_uids.append(new_uids[cel_uid_hash])
 				new_data[new_uids[mark_uid_hash]] = {
@@ -118,9 +151,17 @@ class MarkerCels:
 		data.clear()
 		data.merge(new_data)
 
-
 	func _init(api: Node, data: Dictionary[int, Dictionary]) -> void:
 		_api = api
+		deserialize(data)
+
+	func deserialize(data: Dictionary[int, Dictionary]):
+		# Clear last date
+		marks.clear()
+		mimics.clear()
+		colors.clear()
+		_tracked_cels.clear()
+		# Add new data
 		attempt_resolve_uids(data)
 		for mark_uid in data.keys():
 			if is_instance_id_valid(int(mark_uid)):
@@ -191,16 +232,16 @@ class MarkerCels:
 
 	func toggle_mark_cel(mark_cel: RefCounted):
 		if mark_cel in marks:  # Unmark cel
+			for mimic in mimics.get_or_add(mark_cel, []).duplicate():
+				toggle_mimmic(mimic, mark_cel)
 			if mark_cel.has_meta(LAST_SHA_UID_META):
 				mark_cel.remove_meta(LAST_SHA_UID_META)
-			for mimic in mimics.get_or_add(mark_cel, []):
-				toggle_mimmic(mimic, mark_cel, true)
 			mark_cel.set("ui_color", Color(0, 0, 0, 0))
 			marks.erase(mark_cel)
 			colors.erase(mark_cel)
 			mimics.erase(mark_cel)
 		else:  # Mark Cel
-			mark_cel.set_meta(LAST_SHA_UID_META, str(mark_cel.get_instance_id()).sha256_text())
+			mark_cel.set_meta(LAST_SHA_UID_META, str(mark_cel.get_instance_id()))
 			var cel_color := calculate_color()
 			mark_cel.set("ui_color", cel_color)
 			marks.append(mark_cel)
@@ -208,7 +249,7 @@ class MarkerCels:
 			mimics.set(mark_cel, [])
 
 	func toggle_mimmic(
-		mimic_cel: RefCounted, marker_cel: RefCounted = null, reset := false
+		mimic_cel: RefCounted, marker_cel: RefCounted = null
 	) -> void:
 		if !marker_cel:
 			for marker in marks:
@@ -216,24 +257,26 @@ class MarkerCels:
 					marker_cel = marker
 					break
 		if !marker_cel or not marker_cel in marks or mimic_cel in marks:
+			if !marker_cel:
+				_api.dialog.show_error(
+					"Please Select a Marker by clicking on it, and then click this cel again."
+				)
 			return
 		if mimic_cel.get_class_name() == "PixelCel":
 			if not mimic_cel in mimics[marker_cel]:  # Cel was toggled for the first time
 				mimics[marker_cel].append(mimic_cel)
 				if not mimic_cel in _tracked_cels:
 					_tracked_cels.append(mimic_cel)
-			var project: RefCounted = _api.project.current_project
-			var layer: int = project.current_layer
-			var frame: int = project.current_frame
 			var original_image_data: Dictionary
 			if mimic_cel.has_meta(ORIGINAL_IMAGE_META):
 				original_image_data = str_to_var(mimic_cel.get_meta(ORIGINAL_IMAGE_META))
-			if original_image_data.is_empty() and not reset:
+				mimic_cel.remove_meta(ORIGINAL_IMAGE_META)
+			if original_image_data.is_empty():
 				# Switch original with mimic
 				var color = colors[marker_cel]
 				color.a = 0.3
 				mimic_cel.set("ui_color", color)
-				mimic_cel.set_meta(LAST_SHA_UID_META, str(mimic_cel.get_instance_id()).sha256_text())
+				mimic_cel.set_meta(LAST_SHA_UID_META, str(mimic_cel.get_instance_id()))
 				mimic_cel.set_meta(ORIGINAL_IMAGE_META, var_to_str(mimic_cel.copy_content().data))
 				var marked_image: Image = marker_cel.get_image()
 				var temp_image = mimic_cel.create_empty_content()
@@ -241,7 +284,7 @@ class MarkerCels:
 				if marked_image.get("is_indexed") != null:
 					is_indexed = marked_image.get("is_indexed")
 				temp_image.copy_from_custom(marked_image, is_indexed)
-				_api.project.set_pixelcel_image(temp_image, frame, layer)
+				mimic_cel.set_content(temp_image)
 			else:
 				# Switch back
 				mimics[marker_cel].erase(mimic_cel)
@@ -250,15 +293,13 @@ class MarkerCels:
 				if mimic_cel.has_meta(LAST_SHA_UID_META):
 					mimic_cel.remove_meta(LAST_SHA_UID_META)
 				mimic_cel.set("ui_color", Color(0, 0, 0, 0))
-				if mimic_cel.has_meta(ORIGINAL_IMAGE_META):
-					mimic_cel.remove_meta(ORIGINAL_IMAGE_META)
-					var width: int = original_image_data.get("width", 0)
-					var height: int = original_image_data.get("height", 0)
-					var data: PackedByteArray = original_image_data.get("data", PackedByteArray())
-					var original_image := Image.create_from_data(
-						width, height, false, Image.FORMAT_RGBA8, data
-					)
-					_api.project.set_pixelcel_image(original_image, frame, layer)
+				var width: int = original_image_data.get("width", 0)
+				var height: int = original_image_data.get("height", 0)
+				var data: PackedByteArray = original_image_data.get("data", PackedByteArray())
+				var original_image := Image.create_from_data(
+					width, height, false, Image.FORMAT_RGBA8, data
+				)
+				mimic_cel.set_content(original_image)
 
 	func serialize() -> Dictionary:
 		var data: Dictionary[int, Dictionary] = {}
@@ -273,7 +314,7 @@ class MarkerCels:
 		return data
 
 
-static func get_cel_marker(cel: RefCounted, marker_cels: MarkerCels) -> RefCounted:
+func get_cel_marker(cel: RefCounted) -> RefCounted:
 	var marker: RefCounted = null
 	if not marker_cels:
 		return marker
@@ -287,8 +328,8 @@ static func get_cel_marker(cel: RefCounted, marker_cels: MarkerCels) -> RefCount
 	return marker
 
 
-static func get_marker_cels(api: Node, should_resave := false) -> MarkerCels:
-	var project = api.project.current_project
+func update_get_marker_data(should_resave := false) -> MarkerCels:
+	var project = extension_api.project.current_project
 	if project:
 		var new_data: Dictionary[int, Dictionary] = str_to_var(
 			project.get_meta(
@@ -297,12 +338,30 @@ static func get_marker_cels(api: Node, should_resave := false) -> MarkerCels:
 			)
 		) as Dictionary[int, Dictionary]
 		if typeof(new_data) == TYPE_DICTIONARY:
-			var marker_cels := MarkerCels.new(api, new_data)
+			if not marker_cels:
+				marker_cels = MarkerCels.new(extension_api, new_data)
+			else:
+				marker_cels.deserialize(new_data)
 			if should_resave:
 				# MarkerCels.new() can modify the data to clean it, so we should save it again.
 				project.set_meta(MimiCelManager.MIMICEL_DATA, var_to_str(new_data))
 			return marker_cels
 	return
+
+
+func save_marker_data():
+	var project = extension_api.project.current_project
+	if project:
+		project.set_meta(MimiCelManager.MIMICEL_DATA, var_to_str(marker_cels.serialize()))
+
+
+func manage_update_signals(is_disconnecting := false):
+	extension_api.signals.signal_cel_switched(
+		mimic_option.on_cel_switched, is_disconnecting
+	)
+	extension_api.signals.signal_current_cel_texture_changed(
+		mimic_option.on_cel_switched, is_disconnecting
+	)
 
 
 ## This script acts as a setup for the extension
@@ -316,54 +375,21 @@ func _enter_tree() -> void:
 	# Check for changes when project is switched.
 	marker_option = MarkerMenuOption.new(self)
 	mimic_option = MimicMenuOption.new(self)
-	extension_api.signals.signal_cel_switched(mimic_option.on_cel_switched)
+	manage_update_signals()
 	marker_option.marker_toggled.connect(mimic_option.on_mark_toggled)
+	update_get_marker_data()
 
 	id_a = extension_api.menu.add_menu_item(
-		extension_api.menu.PROJECT, "Mark Cel", marker_option
+		extension_api.menu.PROJECT, "Mark/Unmark Cel", marker_option
 	)
 	id_b = extension_api.menu.add_menu_item(
-		extension_api.menu.PROJECT, "Mimic Cel", mimic_option
+		extension_api.menu.PROJECT, "Mimic last Marker / Revert", mimic_option
 	)
-	_redefine_menu_buttons()
-	extension_api.signals.signal_cel_switched(_redefine_menu_buttons)
 	# |=============================|
 
 
-func _redefine_menu_buttons():
-	pass
-	#if id_a >= 0:
-		#extension_api.menu.remove_menu_item(extension_api.menu.PROJECT, id_a)
-	#if id_b >= 0:
-		#extension_api.menu.remove_menu_item(extension_api.menu.PROJECT, id_b)
-	#var marker_cels := get_marker_cels(extension_api)
-	#var current_cel: RefCounted = extension_api.project.get_current_cel()
-	#if marker_cels:
-		#if get_cel_marker(current_cel, marker_cels):
-			#id_a = extension_api.menu.add_menu_item(
-				#extension_api.menu.PROJECT, "Un-Mark Cel", marker_option
-			#)
-		#else:
-			#id_a = extension_api.menu.add_menu_item(
-				#extension_api.menu.PROJECT, "Mark Cel", marker_option
-			#)
-		#if (
-			#marker_cels.is_mimic_cel(current_cel)
-			#and marker_cels.is_mimicking(current_cel)
-		#):
-			#id_b = extension_api.menu.add_menu_item(
-				#extension_api.menu.PROJECT, "Revert Cel to Original", mimic_option
-			#)
-		#else:
-			#if not marker_cels.marks.is_empty():
-				#id_b = extension_api.menu.add_menu_item(
-					#extension_api.menu.PROJECT, "Mimic to last selected mark", mimic_option
-				#)
-
-
 func _exit_tree() -> void:
-	extension_api.signals.signal_cel_switched(mimic_option.on_cel_switched, true)
-	extension_api.signals.signal_cel_switched(_redefine_menu_buttons, true)
+	manage_update_signals(true)
 	if id_a != -1:
 		extension_api.menu.remove_menu_item(extension_api.menu.PROJECT, id_a)
 	if id_b != -1:
